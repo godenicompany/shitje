@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="sq">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>Regjistri i Shitjeve — Godeni Company</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  body { -webkit-tap-highlight-color: transparent; }
+  input[type="date"]::-webkit-calendar-picker-indicator { opacity: 0.6; }
+</style>
+</head>
+<body class="bg-stone-100">
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback } = React;
+
+const SUPABASE_URL = "https://oqhklxxmdkhxmdwditvn.supabase.co";
+const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9xaGtseHhtZGtoeG1kd2RpdHZuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxMDc1MjIsImV4cCI6MjEwMzY4MzUyMn0.BldrtraZQ-kWJNBl-PZVjxARkKm0HcRsglT69r8Gqpg";
+
+const headers = {
+  apikey: SUPABASE_KEY,
+  Authorization: `Bearer ${SUPABASE_KEY}`,
+  "Content-Type": "application/json",
+};
+
+async function sb(path, options = {}) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...options,
+    headers: { ...headers, ...(options.headers || {}) },
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Supabase error ${res.status}: ${text}`);
+  }
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+function todayStr() {
+  const d = new Date();
+  return d.toISOString().slice(0, 10);
+}
+
+function newRow(name = "", unit = "", qty = "", price = "") {
+  return { key: Math.random().toString(36).slice(2), name, unit, qty: qty === 0 ? "" : String(qty || ""), price: price === 0 ? "" : String(price || "") };
+}
+
+function euro(n) {
+  return (Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2) + " €";
+}
+
+const UNIT_OPTIONS = ["m", "copë", "m³", "m²"];
+
+function GrainDivider({ className = "" }) {
+  return (
+    <svg viewBox="0 0 400 14" preserveAspectRatio="none" className={`w-full h-3 ${className}`}>
+      <path d="M0 7 Q 20 2, 40 7 T 80 7 T 120 7 T 160 7 T 200 7 T 240 7 T 280 7 T 320 7 T 360 7 T 400 7"
+        fill="none" stroke="currentColor" strokeWidth="1" opacity="0.35" />
+      <path d="M0 10 Q 25 6, 50 10 T 100 10 T 150 10 T 200 10 T 250 10 T 300 10 T 350 10 T 400 10"
+        fill="none" stroke="currentColor" strokeWidth="1" opacity="0.2" />
+    </svg>
+  );
+}
+
+function TagIcon({ active }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="inline-block -mt-0.5 mr-1">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" opacity={active ? 1 : 0.4} />
+      <circle cx="12" cy="12" r="3.2" stroke="currentColor" strokeWidth="1.4" opacity={active ? 1 : 0.4} />
+    </svg>
+  );
+}
+
+function SimpleBarChart({ data }) {
+  const max = Math.max(1, ...data.map((d) => d.total));
+  return (
+    <div className="flex items-end gap-1.5 h-48 w-full">
+      {data.map((d) => (
+        <div key={d.date} className="flex-1 flex flex-col items-center justify-end h-full">
+          <div
+            title={euro(d.total)}
+            className="w-full bg-emerald-700 rounded-t-sm hover:bg-emerald-600 transition-colors"
+            style={{ height: `${Math.max(2, (d.total / max) * 100)}%` }}
+          ></div>
+          <span className="text-[9px] text-stone-500 mt-1 rotate-0">{d.date}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function App() {
+  const [tab, setTab] = useState("regjistro");
+  const [productNames, setProductNames] = useState([]);
+  const [units, setUnits] = useState(UNIT_OPTIONS);
+  const [sales, setSales] = useState(null);
+  const [err, setErr] = useState("");
+  const [toast, setToast] = useState("");
+
+  const [editingId, setEditingId] = useState(null);
+  const [date, setDate] = useState(todayStr());
+  const [customer, setCustomer] = useState("");
+  const [rows, setRows] = useState([newRow()]);
+  const [isPaid, setIsPaid] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2200);
+  };
+
+  const loadProducts = useCallback(async () => {
+    try {
+      const data = await sb("products?select=name,last_unit&order=name.asc");
+      setProductNames(data.map((p) => p.name));
+      const extraUnits = Array.from(new Set(data.map((p) => p.last_unit).filter(Boolean)));
+      setUnits(Array.from(new Set([...UNIT_OPTIONS, ...extraUnits])));
+    } catch (e) {
+      setErr(e.message);
+    }
+  }, []);
+
+  const loadSales = useCallback(async () => {
+    try {
+      const data = await sb(
+        "sales?select=id,sale_date,customer_name,is_paid,total,sale_items(id,product_name,unit,quantity,unit_price,subtotal)&order=sale_date.desc,created_at.desc"
+      );
+      setSales(data);
+    } catch (e) {
+      setErr(e.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProducts();
+    loadSales();
+  }, [loadProducts, loadSales]);
+
+  const total = useMemo(
+    () => rows.reduce((sum, r) => sum + (parseFloat(r.qty) || 0) * (parseFloat(r.price) || 0), 0),
+    [rows]
+  );
+
+  function updateRow(key, field, value) {
+    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, [field]: value } : r)));
+  }
+  function addRow() {
+    setRows((rs) => [...rs, newRow()]);
+  }
+  function removeRow(key) {
+    setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key) : rs));
+  }
+
+  function resetForm() {
+    setEditingId(null);
+    setRows([newRow()]);
+    setIsPaid(true);
+    setDate(todayStr());
+    setCustomer("");
+  }
+
+  function startEdit(sale) {
+    setEditingId(sale.id);
+    setDate(sale.sale_date);
+    setCustomer(sale.customer_name || "");
+    setIsPaid(sale.is_paid);
+    setRows(
+      sale.sale_items.length
+        ? sale.sale_items.map((it) => newRow(it.product_name, it.unit || "", it.quantity, it.unit_price))
+        : [newRow()]
+    );
+    setTab("regjistro");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function submitSale(e) {
+    e.preventDefault();
+    setErr("");
+    const validRows = rows.filter((r) => r.name.trim() && parseFloat(r.qty) > 0);
+    if (validRows.length === 0) {
+      setErr("Shto të paktën një produkt me sasi më të madhe se 0.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const saleTotal = validRows.reduce(
+        (s, r) => s + (parseFloat(r.qty) || 0) * (parseFloat(r.price) || 0),
+        0
+      );
+
+      let saleId = editingId;
+
+      if (editingId) {
+        await sb(`sales?id=eq.${editingId}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            sale_date: date,
+            customer_name: customer.trim() || null,
+            is_paid: isPaid,
+            total: saleTotal,
+          }),
+        });
+        // replace items: delete old, insert new
+        await sb(`sale_items?sale_id=eq.${editingId}`, { method: "DELETE" });
+      } else {
+        const [sale] = await sb("sales", {
+          method: "POST",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify([
+            { sale_date: date, customer_name: customer.trim() || null, is_paid: isPaid, total: saleTotal },
+          ]),
+        });
+        saleId = sale.id;
+      }
+
+      const items = validRows.map((r) => ({
+        sale_id: saleId,
+        product_name: r.name.trim(),
+        unit: r.unit.trim() || null,
+        quantity: parseFloat(r.qty),
+        unit_price: parseFloat(r.price) || 0,
+      }));
+      await sb("sale_items", {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(items),
+      });
+
+      const productUpserts = validRows.map((r) => ({
+        name: r.name.trim(),
+        last_unit: r.unit.trim() || null,
+      }));
+      await sb("products?on_conflict=name", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify(productUpserts),
+      });
+
+      showToast(editingId ? "Ndryshimet u ruajtën." : "Shitja u ruajt.");
+      resetForm();
+      loadProducts();
+      loadSales();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function togglePaid(sale) {
+    try {
+      await sb(`sales?id=eq.${sale.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ is_paid: !sale.is_paid }),
+      });
+      loadSales();
+    } catch (e) {
+      setErr(e.message);
+    }
+  }
+
+  async function deleteSale(id) {
+    if (!window.confirm("Me fshi këtë shitje?")) return;
+    try {
+      await sb(`sales?id=eq.${id}`, { method: "DELETE" });
+      if (editingId === id) resetForm();
+      loadSales();
+    } catch (e) {
+      setErr(e.message);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-stone-100 text-stone-900" style={{fontFamily: "system-ui, -apple-system, sans-serif"}}>
+      <header className="bg-stone-900 text-stone-50 px-4 pt-5 pb-3 sticky top-0 z-10 shadow-md">
+        <div className="max-w-3xl mx-auto">
+          <h1 className="text-xl tracking-tight" style={{fontFamily: "Georgia, serif"}}>Regjistri i Shitjeve</h1>
+          <p className="text-stone-400 text-xs mt-0.5">Godeni Company — produkte druri</p>
+          <GrainDivider className="text-amber-500 mt-3" />
+          <nav className="flex gap-1 mt-2 -mb-3">
+            {[
+              ["regjistro", editingId ? "Duke edituar" : "Regjistro"],
+              ["historik", "Shitjet"],
+              ["dashboard", "Përmbledhje"],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setTab(key)}
+                className={`px-3 py-2 text-sm rounded-t-md transition-colors ${
+                  tab === key
+                    ? "bg-stone-100 text-stone-900 font-medium"
+                    : "text-stone-300 hover:text-stone-50"
+                }`}
+              >
+                <TagIcon active={tab === key} />
+                {label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+
+      <main className="max-w-3xl mx-auto px-4 pb-24 pt-5">
+        {err && (
+          <div className="mb-4 bg-amber-50 border border-amber-300 text-amber-900 text-sm rounded-md px-3 py-2 break-words">
+            {err}
+          </div>
+        )}
+
+        {tab === "regjistro" && (
+          <form onSubmit={submitSale} className="space-y-4">
+            {editingId && (
+              <div className="bg-amber-50 border border-amber-300 text-amber-900 text-sm rounded-md px-3 py-2 flex items-center justify-between">
+                <span>Po edito një shitje ekzistuese.</span>
+                <button type="button" onClick={resetForm} className="text-amber-900 underline text-xs">
+                  Anulo, shto të re
+                </button>
+              </div>
+            )}
+            <div className="bg-white rounded-lg border border-stone-200 p-4">
+              <div className="flex flex-wrap items-end gap-4 mb-4">
+                <div>
+                  <label className="block text-xs uppercase tracking-wide text-stone-500 mb-1">Data</label>
+                  <input
+                    type="date"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    className="border border-stone-300 rounded-md px-3 py-2 text-sm"
+                    required
+                  />
+                </div>
+                <div className="flex-1 min-w-[140px]">
+                  <label className="block text-xs uppercase tracking-wide text-stone-500 mb-1">Klienti (opsionale)</label>
+                  <input
+                    type="text"
+                    value={customer}
+                    onChange={(e) => setCustomer(e.target.value)}
+                    placeholder="Emri i klientit"
+                    className="w-full border border-stone-300 rounded-md px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <datalist id="product-list">
+                {productNames.map((n) => (<option key={n} value={n} />))}
+              </datalist>
+              <datalist id="unit-list">
+                {units.map((u) => (<option key={u} value={u} />))}
+              </datalist>
+
+              <div className="space-y-3">
+                {rows.map((r) => {
+                  const sub = (parseFloat(r.qty) || 0) * (parseFloat(r.price) || 0);
+                  return (
+                    <div key={r.key} className="border border-stone-200 rounded-md p-3 bg-stone-50 relative">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="col-span-2 sm:col-span-1">
+                          <label className="block text-[11px] text-stone-500 mb-1">Produkti</label>
+                          <input
+                            list="product-list"
+                            value={r.name}
+                            onChange={(e) => updateRow(r.key, "name", e.target.value)}
+                            placeholder="p.sh. Dërrasë 25cm"
+                            className="w-full border border-stone-300 rounded-md px-2 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-stone-500 mb-1">Njësia</label>
+                          <input
+                            list="unit-list"
+                            value={r.unit}
+                            onChange={(e) => updateRow(r.key, "unit", e.target.value)}
+                            placeholder="m / copë"
+                            className="w-full border border-stone-300 rounded-md px-2 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-stone-500 mb-1">Sasia</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={r.qty}
+                            onChange={(e) => updateRow(r.key, "qty", e.target.value)}
+                            className="w-full border border-stone-300 rounded-md px-2 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-stone-500 mb-1">Çmimi/njësi</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={r.price}
+                            onChange={(e) => updateRow(r.key, "price", e.target.value)}
+                            className="w-full border border-stone-300 rounded-md px-2 py-1.5 text-sm"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between mt-2">
+                        <span className="text-xs text-stone-500">
+                          Nën-total: <span className="font-mono">{euro(sub)}</span>
+                        </span>
+                        {rows.length > 1 && (
+                          <button type="button" onClick={() => removeRow(r.key)} className="text-xs text-amber-700 hover:text-amber-900">
+                            Hiq rreshtin
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button type="button" onClick={addRow} className="mt-3 text-sm text-stone-700 border border-stone-300 rounded-md px-3 py-1.5 hover:bg-stone-100">
+                + Shto produkt
+              </button>
+
+              <div className="mt-5 pt-4 border-t border-stone-200">
+                <label className="block text-xs uppercase tracking-wide text-stone-500 mb-2">Statusi i pagesës</label>
+                <div className="flex items-center gap-2 mb-4">
+                  <button
+                    type="button"
+                    onClick={() => setIsPaid(true)}
+                    className={`px-3 py-2 rounded-md text-sm border ${
+                      isPaid ? "bg-emerald-700 text-white border-emerald-700" : "bg-white text-stone-600 border-stone-300"
+                    }`}
+                  >
+                    Paguar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPaid(false)}
+                    className={`px-3 py-2 rounded-md text-sm border ${
+                      !isPaid ? "bg-amber-600 text-white border-amber-600" : "bg-white text-stone-600 border-stone-300"
+                    }`}
+                  >
+                    Pa paguar
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div className="text-sm text-stone-600">
+                    Totali: <span className="font-mono text-lg text-stone-900 font-semibold">{euro(total)}</span>
+                  </div>
+                  <button type="submit" disabled={saving} className="bg-stone-900 text-white px-5 py-2.5 rounded-md text-sm font-medium hover:bg-stone-800 disabled:opacity-50">
+                    {saving ? "Duke ruajtur…" : editingId ? "Ruaj ndryshimet" : "Ruaj shitjen"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {tab === "historik" && (
+          <SalesList sales={sales} onTogglePaid={togglePaid} onDelete={deleteSale} onEdit={startEdit} />
+        )}
+        {tab === "dashboard" && <Dashboard sales={sales} />}
+      </main>
+
+      {toast && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 bg-stone-900 text-white text-sm px-4 py-2 rounded-full shadow-lg">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SalesList({ sales, onTogglePaid, onDelete, onEdit }) {
+  const [filter, setFilter] = useState("all");
+  if (sales === null) return <p className="text-stone-500 text-sm">Duke ngarkuar…</p>;
+
+  const filtered = sales.filter((s) => {
+    if (filter === "paid") return s.is_paid;
+    if (filter === "unpaid") return !s.is_paid;
+    return true;
+  });
+
+  return (
+    <div>
+      <div className="flex gap-2 mb-4">
+        {[["all", "Të gjitha"], ["paid", "Paguar"], ["unpaid", "Pa paguar"]].map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setFilter(key)}
+            className={`px-3 py-1.5 rounded-full text-xs border ${
+              filter === key ? "bg-stone-900 text-white border-stone-900" : "bg-white text-stone-600 border-stone-300"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {filtered.length === 0 && <p className="text-stone-500 text-sm">Nuk ka shitje për këtë filtër.</p>}
+
+      <div className="space-y-3">
+        {filtered.map((s) => (
+          <div key={s.id} className="bg-white border border-stone-200 rounded-lg p-3">
+            <div className="flex items-center justify-between">
+              <div className="text-sm text-stone-500">
+                {s.sale_date}{s.customer_name ? ` · ${s.customer_name}` : ""}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onTogglePaid(s)}
+                  className={`text-xs px-2.5 py-1 rounded-full font-medium ${
+                    s.is_paid ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {s.is_paid ? "Paguar" : "Pa paguar"}
+                </button>
+                <button onClick={() => onEdit(s)} className="text-xs text-stone-500 hover:text-stone-900">
+                  Edito
+                </button>
+                <button onClick={() => onDelete(s.id)} className="text-xs text-stone-400 hover:text-red-600">Fshi</button>
+              </div>
+            </div>
+            <ul className="mt-2 text-sm divide-y divide-stone-100">
+              {s.sale_items.map((it) => (
+                <li key={it.id} className="py-1 flex justify-between">
+                  <span>
+                    {it.product_name}{it.unit ? ` · ${it.quantity} ${it.unit}` : ` · ${it.quantity}`} × {euro(it.unit_price)}
+                  </span>
+                  <span className="font-mono text-stone-600">{euro(it.subtotal)}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-2 pt-2 border-t border-stone-100 flex justify-end text-sm font-semibold">
+              {euro(s.total)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Dashboard({ sales }) {
+  if (sales === null) return <p className="text-stone-500 text-sm">Duke ngarkuar…</p>;
+
+  const now = new Date();
+  const startOfToday = todayStr();
+  const startOfWeek = new Date(now);
+  startOfWeek.setDate(now.getDate() - 6);
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+  let todayTotal = 0, weekTotal = 0, monthTotal = 0, unpaidTotal = 0;
+  const productTotals = {};
+  const byDay = {};
+
+  for (const s of sales) {
+    const d = new Date(s.sale_date);
+    if (s.sale_date === startOfToday) todayTotal += s.total;
+    if (d >= startOfWeek) weekTotal += s.total;
+    if (d >= startOfMonth) monthTotal += s.total;
+    if (!s.is_paid) unpaidTotal += s.total;
+    byDay[s.sale_date] = (byDay[s.sale_date] || 0) + s.total;
+    for (const it of s.sale_items) {
+      productTotals[it.product_name] = (productTotals[it.product_name] || 0) + it.subtotal;
+    }
+  }
+
+  const chartData = Object.entries(byDay)
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .slice(-14)
+    .map(([date, total]) => ({ date: date.slice(5), total: Math.round(total * 100) / 100 }));
+
+  const topProducts = Object.entries(productTotals).sort((a, b) => b[1] - a[1]).slice(0, 6);
+
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <StatCard label="Sot" value={euro(todayTotal)} />
+        <StatCard label="7 ditët e fundit" value={euro(weekTotal)} />
+        <StatCard label="Këtë muaj" value={euro(monthTotal)} />
+        <StatCard label="Pa paguar" value={euro(unpaidTotal)} accent="amber" />
+      </div>
+
+      <div className="bg-white border border-stone-200 rounded-lg p-4">
+        <h3 className="text-base mb-3" style={{fontFamily: "Georgia, serif"}}>Trendi i shitjeve (14 ditët e fundit)</h3>
+        {chartData.length === 0 ? (
+          <p className="text-stone-500 text-sm">Ende s'ka shitje të regjistruara.</p>
+        ) : (
+          <SimpleBarChart data={chartData} />
+        )}
+      </div>
+
+      <div className="bg-white border border-stone-200 rounded-lg p-4">
+        <h3 className="text-base mb-3" style={{fontFamily: "Georgia, serif"}}>Produktet më të shitura (sipas vlerës)</h3>
+        {topProducts.length === 0 ? (
+          <p className="text-stone-500 text-sm">Ende s'ka të dhëna.</p>
+        ) : (
+          <ul className="space-y-2">
+            {topProducts.map(([name, value]) => (
+              <li key={name} className="flex items-center gap-3">
+                <span className="text-sm flex-1">{name}</span>
+                <span className="font-mono text-sm text-stone-600">{euro(value)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ label, value, accent }) {
+  return (
+    <div className="bg-white border border-stone-200 rounded-lg p-3">
+      <div className="text-[11px] uppercase tracking-wide text-stone-500">{label}</div>
+      <div className={`font-mono text-lg font-semibold mt-1 ${accent === "amber" ? "text-amber-700" : "text-stone-900"}`}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
